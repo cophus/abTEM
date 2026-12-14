@@ -5,6 +5,7 @@ from abtem.inelastic.tacaw import (
     PLANCK_EV_FS,
     born_charge_dipole_potential,
     detailed_balance,
+    stabilize_slicing,
     tacaw_spectrum,
 )
 
@@ -68,3 +69,39 @@ def test_dipole_potential_zero_without_displacement():
         reference, reference, born, [10.0, 10.0, 10.0], (64, 64), [(0.0, 5.0), (5.0, 10.0)]
     )
     assert np.allclose(phi, 0.0)
+
+
+def test_stabilize_slicing_keeps_atoms_in_their_slices():
+    import abtem
+    from ase import Atoms
+
+    rng = np.random.default_rng(3)
+    a, thickness = 4.0, 2.0
+    # two atomic planes per cell, both on slice boundaries (z = 0 and z = 2)
+    reference = np.array([[0.0, 0.0, 0.0], [2.0, 2.0, 2.0]])
+    reference = np.concatenate([reference + [0, 0, a * k] for k in range(3)])
+    cell = np.diag([a, a, 3 * a])
+    drift = np.array([0.3, -0.2, 0.5])
+    positions = reference[None] + 0.1 * rng.standard_normal((20,) + reference.shape) + drift
+
+    potential_positions, shifted, shifted_reference = stabilize_slicing(
+        positions, reference, cell, thickness
+    )
+    # planes are now in the middle of their slices
+    assert np.allclose(shifted_reference[:, 2] % thickness, thickness / 2)
+    # the uniform drift is removed and the displacements are kept
+    assert np.allclose((shifted - shifted_reference).mean(axis=1), 0.0, atol=1e-12)
+    assert np.allclose(np.diff(shifted - shifted_reference, axis=0), np.diff(positions - reference, axis=0) - np.diff((positions - reference).mean(axis=1, keepdims=True), axis=0))
+
+    # every frame puts the same atoms in the same slices
+    def slice_sums(frame):
+        atoms = Atoms(["Pb", "O"] * 3, positions=frame, cell=cell, pbc=True)
+        potential = abtem.Potential(atoms, sampling=0.2, slice_thickness=thickness, projection="infinite")
+        return np.asarray(potential.build(lazy=False).array).sum(axis=(1, 2))
+
+    # (the sums change by up to 10% with the in-plane sampling, so compare the
+    # normalized pattern; a Pb atom changing slice would change it by a factor of 6)
+    first = slice_sums(potential_positions[0])
+    for frame in potential_positions[1:4]:
+        s = slice_sums(frame)
+        assert np.allclose(s / s.max(), first / first.max(), atol=0.02)

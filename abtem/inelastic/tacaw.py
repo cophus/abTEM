@@ -239,6 +239,82 @@ def born_charge_dipole_potential(
     return out
 
 
+def stabilize_slicing(
+    positions: np.ndarray,
+    reference_positions: np.ndarray,
+    cell: np.ndarray,
+    slice_thickness: float,
+    freeze_z: bool = True,
+    remove_drift: bool = True,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Prepare trajectory frames so that no atom changes slice as it vibrates.
+
+    ``abtem.Potential`` places each atom in the slice that contains its z
+    coordinate and wraps z periodically. If the atomic planes of a crystal sit
+    on slice boundaries (for example a plane at z = 0), a vibrating atom jumps
+    between neighboring slices, or between the entrance and exit surfaces, at
+    random times. In a TACAW calculation these jumps add a spurious broadband
+    signal that can be comparable to the phonon signal at high energy.
+
+    This function translates every frame along z so that the reference planes
+    sit in the middle of their slices (using the circular mean of the
+    reference z positions modulo the slice thickness), and optionally removes
+    the uniform drift of each frame relative to the reference.
+
+    Parameters
+    ----------
+    positions : np.ndarray
+        Positions [Angstrom], shape (n_times, n_atoms, 3).
+    reference_positions : np.ndarray
+        Reference (equilibrium) positions [Angstrom], shape (n_atoms, 3).
+    cell : np.ndarray
+        Cell vectors [Angstrom], shape (3, 3). Used for the minimum image when
+        computing the drift.
+    slice_thickness : float
+        Slice thickness of the potential [Angstrom].
+    freeze_z : bool
+        If True, also return positions for the independent atom model
+        potential with each atom at its (shifted) reference z. With an
+        infinite projection the z displacement only enters through slice
+        changes, so this removes the jumps entirely.
+    remove_drift : bool
+        If True, subtract the mean displacement of each frame.
+
+    Returns
+    -------
+    potential_positions : np.ndarray
+        Positions for the independent atom model potential, shape
+        (n_times, n_atoms, 3).
+    positions : np.ndarray
+        Shifted positions with the full displacements (for example for
+        ``born_charge_dipole_potential``), shape (n_times, n_atoms, 3).
+    reference_positions : np.ndarray
+        Shifted reference positions, shape (n_atoms, 3).
+    """
+    positions = np.array(positions, dtype=float)
+    reference_positions = np.array(reference_positions, dtype=float)
+    cell = np.asarray(cell, dtype=float)
+    if cell.ndim == 1:
+        cell = np.diag(cell)
+
+    if remove_drift:
+        frac = (positions - reference_positions[None]) @ np.linalg.inv(cell)
+        frac -= np.round(frac)
+        positions -= (frac @ cell).mean(axis=1, keepdims=True)
+
+    phase = np.exp(2j * np.pi * reference_positions[:, 2] / slice_thickness).mean()
+    shift = slice_thickness / 2 - np.angle(phase) / (2 * np.pi) * slice_thickness
+    shift = shift % slice_thickness
+    positions[..., 2] += shift
+    reference_positions[:, 2] += shift
+
+    potential_positions = positions.copy()
+    if freeze_z:
+        potential_positions[..., 2] = reference_positions[None, :, 2]
+    return potential_positions, positions, reference_positions
+
+
 def potential_with_born_dipoles(
     atoms: Atoms,
     reference_positions: np.ndarray,
